@@ -28,6 +28,11 @@ button:disabled{opacity:.55;cursor:wait}
 .chk{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:14px}
 .chk input{width:auto}
 .small{font-size:12px;opacity:.7}
+#out{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+.fig{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:8px}
+.fig .row{margin-top:8px}.fig button{font-size:12px;padding:5px 9px;flex:1}
+.ph{aspect-ratio:1;display:flex;align-items:center;justify-content:center;border-radius:10px;border:1px dashed var(--line);font-size:13px;opacity:.7;text-align:center;padding:8px}
+.keyrow{margin-top:10px}
 </style>
 </head>
 <body>
@@ -46,10 +51,14 @@ button:disabled{opacity:.55;cursor:wait}
       <option value="1024x1024">مربع 1024×1024</option><option value="1280x720">افقی 1280×720</option>
       <option value="720x1280">عمودی 720×1280</option><option value="768x768">کوچک 768×768 (سریع‌تر)</option></select></div>
     <div><label for="seed">seed (خالی = تصادفی)</label><input id="seed" type="number" min="0"></div>
+    <div><label for="cnt">تعداد تصویر</label><select id="cnt"><option value="1">۱ تصویر</option><option value="2">۲ تصویر</option><option value="4">۴ تصویر</option></select></div>
   </div>
+  <div class="chk"><input type="checkbox" id="tr" checked><label for="tr" style="margin:0">ترجمهٔ خودکار توصیف فارسی به انگلیسی</label></div>
   <div class="chk"><input type="checkbox" id="enh"><label for="enh" style="margin:0">بهبود خودکار توصیف توسط سرویس (enhance)</label></div>
+  <div class="keyrow"><label for="key">کلید API سرویس (اختیاری؛ فقط روی همین دستگاه ذخیره می‌شود)</label><input id="key" type="password" placeholder="اگر داری، برای محدودیت کمتر وارد کن" style="width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit" autocomplete="off"></div>
   <div class="row">
     <button class="pri" id="go">بساز</button>
+    <button id="stop" style="display:none">توقف</button>
     <button id="pro" title="توصیف ساده را به یک پرامپت چندخطی حرفه‌ای تبدیل می‌کند">ساخت پرامپت حرفه‌ای</button>
   </div>
   <div id="msg"></div>
@@ -58,10 +67,8 @@ button:disabled{opacity:.55;cursor:wait}
 <div class="card" id="res" style="display:none">
   <div id="out"></div>
   <div class="row">
-    <button id="again">نسخهٔ دیگر (seed جدید)</button>
-    <button id="dl">دانلود</button>
-    <button id="open">باز کردن در تب جدید</button>
-    <button id="cp">کپی لینک</button>
+    <button id="again">ساخت دوباره (seed جدید)</button>
+    <button id="share">کپی لینک این تنظیمات</button>
   </div>
   <p class="small" id="info"></p>
 </div>
@@ -91,67 +98,134 @@ const EXAMPLES=["a scarlet macaw parrot on a mossy branch, rainforest","a cozy c
 for(const k in STYLES){const o=document.createElement("option");o.value=k;o.textContent=k;$("st").appendChild(o)}
 EXAMPLES.forEach(t=>{const b=document.createElement("button");b.textContent=t.length>30?t.slice(0,28)+"…":t;b.onclick=()=>{$("p").value=t};$("ex").appendChild(b)});
 
-let cur=null;
-const HKEY="t2i_history_v1";
+let stopFlag=false;
+const HKEY="t2i_history_v1",KKEY="t2i_key_v1";
 const loadH=()=>{try{return JSON.parse(localStorage.getItem(HKEY)||"[]")}catch(e){return[]}};
-const saveH=a=>{try{localStorage.setItem(HKEY,JSON.stringify(a.slice(0,12)))}catch(e){}};
+const saveH=a=>{try{localStorage.setItem(HKEY,JSON.stringify(a.slice(0,16)))}catch(e){}};
+try{$("key").value=localStorage.getItem(KKEY)||""}catch(e){}
+$("key").addEventListener("change",()=>{try{localStorage.setItem(KKEY,$("key").value.trim())}catch(e){}});
+const isFa=t=>/[؀-ۿ]/.test(t);
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
-function buildPrompt(){
-  let base=$("p").value.split(/\n+/).map(x=>x.trim()).filter(Boolean).join(", ");
+async function toEnglish(t){
+  if(!isFa(t))return {text:t,ok:true};
+  try{
+    const ctrl=new AbortController();const tm=setTimeout(()=>ctrl.abort(),20000);
+    const q="Translate the following image description into English. Reply with only the translation, nothing else: "+t;
+    const r=await fetch("https://text.pollinations.ai/"+encodeURIComponent(q)+"?model=openai",{signal:ctrl.signal});
+    clearTimeout(tm);
+    if(!r.ok)throw new Error("http");
+    const x=(await r.text()).trim();
+    if(x&&x.length<1500&&!isFa(x))return {text:x,ok:true};
+  }catch(e){}
+  return {text:t,ok:false};
+}
+function buildPrompt(base){
   const suf=STYLES[$("st").value];
   if(suf)base+=(base?", ":"")+suf;
   return base.slice(0,800);
 }
-function makeUrl(prompt,seed){
+function makeUrl(prompt,seed,host){
   const [w,h]=$("sz").value.split("x");
-  let u="https://image.pollinations.ai/prompt/"+encodeURIComponent(prompt)+
-    "?width="+w+"&height="+h+"&model="+$("md").value+"&nologo=true&seed="+seed;
+  const path=host?"https://gen.pollinations.ai/image/":"https://image.pollinations.ai/prompt/";
+  let u=path+encodeURIComponent(prompt)+"?width="+w+"&height="+h+"&model="+$("md").value+"&nologo=true&seed="+seed;
   if($("enh").checked)u+="&enhance=true";
   return u;
 }
-function load(url){
-  return new Promise((res,rej)=>{const im=new Image();im.onload=()=>res(im);im.onerror=()=>rej(new Error("load"));im.src=url});
+function loadImg(url){return new Promise((res,rej)=>{const im=new Image();im.onload=()=>res(im);im.onerror=()=>rej(new Error("load"));im.src=url})}
+async function fetchWithKey(url,key){
+  const r=await fetch(url,{headers:{Authorization:"Bearer "+key}});
+  if(!r.ok)throw new Error("http "+r.status);
+  const b=await r.blob();
+  if(!b.type.startsWith("image/"))throw new Error("notimage");
+  return URL.createObjectURL(b);
 }
-function setBusy(b,t){$("go").disabled=b;$("again").disabled=b;$("go").textContent=b?"در حال ساخت...":"بساز";$("msg").className="";$("msg").textContent=t||""}
+async function getImage(prompt,seed){
+  const key=$("key").value.trim();
+  if(key){
+    try{const u=await fetchWithKey(makeUrl(prompt,seed,true),key);return {im:await loadImg(u),url:u,anon:null}}catch(e){}
+  }
+  const url=makeUrl(prompt,seed,false);
+  return {im:await loadImg(url),url,anon:url};
+}
+function dlName(seed){return "image-"+seed+".jpg"}
+async function download(url,seed){
+  try{const r=await fetch(url);const b=await r.blob();const a=document.createElement("a");
+    a.href=URL.createObjectURL(b);a.download=dlName(seed);document.body.appendChild(a);a.click();a.remove();
+  }catch(e){window.open(url,"_blank","noopener")}
+}
+function addFig(slot,im,url,seed){
+  slot.innerHTML="";slot.className="fig";
+  im.style.cssText="width:100%;border-radius:10px;display:block";im.alt="تصویر ساخته‌شده";slot.appendChild(im);
+  const row=document.createElement("div");row.className="row";
+  const mk=(t,fn)=>{const b=document.createElement("button");b.textContent=t;b.onclick=fn;row.appendChild(b);return b};
+  mk("دانلود",()=>download(url,seed));
+  mk("تب جدید",()=>window.open(url,"_blank","noopener"));
+  const c=mk("کپی لینک",async()=>{try{await navigator.clipboard.writeText(url);c.textContent="کپی شد"}catch(e){window.prompt("لینک:",url)}setTimeout(()=>c.textContent="کپی لینک",1500)});
+  const sd=document.createElement("div");sd.className="small";sd.textContent="seed: "+seed;slot.appendChild(row);slot.appendChild(sd);
+}
+function setBusy(b,t){
+  $("go").disabled=b;$("again").disabled=b;$("go").textContent=b?"در حال ساخت...":"بساز";
+  $("stop").style.display=b?"inline-block":"none";$("msg").className="";$("msg").textContent=t||"";
+}
 async function generate(newSeed){
-  const raw=$("p").value.trim();
+  const raw=$("p").value.split(/\n+/).map(x=>x.trim()).filter(Boolean).join(", ");
   if(!raw){$("msg").className="err";$("msg").textContent="اول توصیف تصویر را بنویس.";return}
-  let seed=$("seed").value!==""&&!newSeed?+$("seed").value:Math.floor(Math.random()*1e6);
-  const prompt=buildPrompt(),url=makeUrl(prompt,seed);
-  let im=null,lastErr=null;
-  for(let i=0;i<3&&!im;i++){
-    setBusy(true,i?("تلاش دوباره ("+(i+1)+" از ۳)..."):"در حال ساخت... (ممکن است تا یک دقیقه طول بکشد)");
-    try{im=await load(url+(i?"&retry="+i:""))}catch(e){lastErr=e;await new Promise(r=>setTimeout(r,3000))}
+  stopFlag=false;setBusy(true,"آماده‌سازی...");
+  let base=raw,note="";
+  if($("tr").checked&&isFa(raw)){
+    setBusy(true,"در حال ترجمهٔ توصیف به انگلیسی...");
+    const t=await toEnglish(raw);base=t.text;
+    if(!t.ok)note=" (ترجمه انجام نشد؛ متن اصلی استفاده شد)";
   }
-  if(!im){
-    setBusy(false);$("msg").className="err";
-    $("msg").textContent="ساخت تصویر ناموفق بود. ممکن است سرویس شلوغ باشد، توصیف خیلی بلند باشد یا اینترنت شما به VPN نیاز داشته باشد. کمی بعد دوباره تلاش کن یا مدل turbo را امتحان کن.";
-    return;
+  const prompt=buildPrompt(base);
+  const n=+$("cnt").value;
+  const seed0=($("seed").value!==""&&!newSeed)?+$("seed").value:Math.floor(Math.random()*1e6);
+  $("res").style.display="block";$("out").innerHTML="";
+  const slots=[];
+  for(let i=0;i<n;i++){const d=document.createElement("div");d.className="ph";d.textContent="در صف...";$("out").appendChild(d);slots.push(d)}
+  $("info").textContent="پرامپت نهایی: "+prompt+note;
+  let okCount=0;const hist=loadH();
+  const t0=Date.now();const timer=setInterval(()=>{if($("go").disabled)$("msg").textContent=$("msg").dataset.base+" — "+Math.floor((Date.now()-t0)/1000)+" ثانیه"},1000);
+  for(let i=0;i<n&&!stopFlag;i++){
+    const seed=seed0+i;let got=null;
+    for(let k=0;k<3&&!got&&!stopFlag;k++){
+      const base_=("ساخت تصویر "+(i+1)+" از "+n)+(k?" (تلاش "+(k+1)+" از ۳)":"");
+      $("msg").dataset.base=base_;$("msg").textContent=base_;slots[i].textContent="در حال ساخت...";
+      try{got=await getImage(prompt+(k?"":""),seed)}catch(e){await sleep(3000)}
+    }
+    if(got){okCount++;addFig(slots[i],got.im,got.url,seed);
+      if(got.anon){const h2=hist.filter(x=>x.url!==got.anon);h2.unshift({url:got.anon,seed});hist.length=0;h2.forEach(x=>hist.push(x));saveH(hist);renderH()}}
+    else slots[i].textContent="ناموفق";
   }
-  setBusy(false);
-  cur={url,seed,prompt};
-  $("out").innerHTML="";im.alt="تصویر ساخته‌شده";$("out").appendChild(im);
-  $("res").style.display="block";
-  $("info").textContent="seed: "+seed+" — برای ساخت دوبارهٔ همین تصویر، همین عدد را در کادر seed بنویس.";
-  const h=loadH().filter(x=>x.url!==url);h.unshift({url,seed});saveH(h);renderH();
+  clearInterval(timer);setBusy(false);
+  if(!okCount){$("msg").className="err";$("msg").textContent=stopFlag?"متوقف شد.":"ساخت تصویر ناموفق بود. ممکن است سرویس شلوغ باشد، توصیف خیلی بلند باشد یا اینترنت شما به VPN نیاز داشته باشد. کمی بعد دوباره تلاش کن یا مدل turbo و اندازهٔ کوچک‌تر را امتحان کن."}
   $("res").scrollIntoView({behavior:"smooth",block:"nearest"});
 }
 function renderH(){
   const h=loadH();$("hc").style.display=h.length?"block":"none";$("hist").innerHTML="";
   h.forEach(x=>{const im=document.createElement("img");im.src=x.url;im.loading="lazy";im.alt="";
-    im.onclick=()=>{cur={url:x.url,seed:x.seed,prompt:""};const big=new Image();big.src=x.url;$("out").innerHTML="";$("out").appendChild(big);$("res").style.display="block";$("info").textContent="seed: "+x.seed;$("res").scrollIntoView({behavior:"smooth",block:"nearest"})};
+    im.onclick=()=>{const big=new Image();big.src=x.url;const d=document.createElement("div");$("out").innerHTML="";$("out").appendChild(d);
+      big.onload=()=>addFig(d,big,x.url,x.seed);$("res").style.display="block";$("info").textContent="seed: "+x.seed;$("res").scrollIntoView({behavior:"smooth",block:"nearest"})};
     $("hist").appendChild(im)});
+}
+function shareLink(){
+  const q=new URLSearchParams({p:$("p").value,st:$("st").value,md:$("md").value,sz:$("sz").value,n:$("cnt").value});
+  if($("seed").value!=="")q.set("seed",$("seed").value);
+  return location.origin+location.pathname+"#"+q.toString();
+}
+function applyHash(){
+  if(!location.hash||location.hash.length<2)return;
+  try{const q=new URLSearchParams(location.hash.slice(1));
+    if(q.get("p"))$("p").value=q.get("p");
+    [["st","st"],["md","md"],["sz","sz"],["n","cnt"]].forEach(([k,id])=>{const v=q.get(k);if(v&&[...$(id).options].some(o=>o.value===v))$(id).value=v});
+    if(q.get("seed"))$("seed").value=q.get("seed");
+  }catch(e){}
 }
 $("go").onclick=()=>generate(false);
 $("again").onclick=()=>generate(true);
-$("open").onclick=()=>{if(cur)window.open(cur.url,"_blank","noopener")};
-$("cp").onclick=async()=>{if(!cur)return;try{await navigator.clipboard.writeText(cur.url);$("cp").textContent="کپی شد"}catch(e){prompt("لینک:",cur.url)}setTimeout(()=>$("cp").textContent="کپی لینک",1500)};
-$("dl").onclick=async()=>{
-  if(!cur)return;
-  try{const r=await fetch(cur.url);const b=await r.blob();const a=document.createElement("a");
-    a.href=URL.createObjectURL(b);a.download="image-"+cur.seed+".jpg";document.body.appendChild(a);a.click();a.remove();
-  }catch(e){window.open(cur.url,"_blank","noopener")}
-};
+$("stop").onclick=()=>{stopFlag=true;$("msg").textContent="در حال توقف..."};
+$("share").onclick=async()=>{const u=shareLink();try{await navigator.clipboard.writeText(u);$("share").textContent="کپی شد"}catch(e){window.prompt("لینک:",u)}setTimeout(()=>$("share").textContent="کپی لینک این تنظیمات",1500)};
 $("clr").onclick=()=>{saveH([]);renderH()};
 $("pro").onclick=()=>{
   const s=$("p").value.split(/\n+/)[0].trim();
@@ -160,6 +234,7 @@ $("pro").onclick=()=>{
   $("msg").className="";$("msg").textContent="پرامپت حرفه‌ای ساخته شد. می‌توانی ویرایشش کنی و «بساز» را بزنی.";
 };
 $("p").addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey))generate(false)});
+applyHash();
 renderH();
 </script>
 </body>
