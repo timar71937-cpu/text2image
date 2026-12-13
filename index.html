@@ -27,7 +27,7 @@ img{max-width:100%;border-radius:12px;margin-top:14px;display:none}
 <script>
 const $=id=>document.getElementById(id);
 $("b").onclick=()=>{
-  const prompt=$("p").value.trim();
+  const prompt=$("p").value.split(/\n+/).map(x=>x.trim()).filter(Boolean).join(", ").slice(0,500);
   if(!prompt){$("msg").textContent="اول متن را بنویس.";return}
   const [w,h]=$("s").value.split("x");
   const seed=$("seed").value||Math.floor(Math.random()*100000);
